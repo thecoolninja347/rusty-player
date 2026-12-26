@@ -34,6 +34,10 @@ const NORMAL_DEFAULT_W: f64 = 1080.0;
 const NORMAL_DEFAULT_H: f64 = 660.0;
 const PIP_WIDTH: f64 = 320.0;
 const PIP_HEIGHT: f64 = 180.0;
+const PIP_MIN_WIDTH: f64 = 240.0;
+const PIP_MIN_HEIGHT: f64 = 135.0;
+const PIP_MAX_WIDTH: f64 = 720.0;
+const PIP_MAX_HEIGHT: f64 = 405.0;
 
 #[cfg(windows)]
 mod win32_native {
@@ -172,14 +176,14 @@ mod win32_native {
     }
 
     /// Synchronously forces the PiP window into a compact Always-on-Top rectangle and strips
-    /// maximize/thickframe styles so it always opens small and can never Aero-Snap maximize.
+    /// WS_MAXIMIZEBOX so Windows Aero Snap can never maximize PiP while still allowing resizing.
     pub fn force_pip_rect(hwnd_raw: isize, x: i32, y: i32, w: i32, h: i32) {
         let hwnd = hwnd_raw as HWND;
         unsafe {
             ShowWindow(hwnd, SW_RESTORE);
             set_rounded_corners(hwnd_raw, true);
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let new_style = style & !(WS_MAXIMIZEBOX | WS_THICKFRAME);
+            let new_style = (style & !WS_MAXIMIZEBOX) | WS_THICKFRAME;
             if new_style != style {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
             }
@@ -406,17 +410,18 @@ fn enter_pip(
     st.pip_cooldown = Some(Instant::now());
     pip_flag.store(true, Ordering::SeqCst);
 
-    // Always reset PiP to the exact compact small rectangle (320x180 logical)
+    // Always reset PiP to the exact compact small rectangle (320x180 logical),
+    // while allowing smooth user resizing between 240x135 and 720x405 (and blocking maximize!).
     window.set_fullscreen(None);
     window.set_minimized(false);
     window.set_maximized(false);
     window.set_minimizable(false);
     window.set_maximizable(false);
-    window.set_resizable(false);
+    window.set_resizable(true);
 
     let pip_logical = LogicalSize::new(PIP_WIDTH, PIP_HEIGHT);
-    window.set_min_inner_size(Some(pip_logical));
-    window.set_max_inner_size(Some(pip_logical));
+    window.set_min_inner_size(Some(LogicalSize::new(PIP_MIN_WIDTH, PIP_MIN_HEIGHT)));
+    window.set_max_inner_size(Some(LogicalSize::new(PIP_MAX_WIDTH, PIP_MAX_HEIGHT)));
     window.set_inner_size(pip_logical);
     window.set_always_on_top(true);
 
@@ -666,31 +671,25 @@ fn main() {
                     return;
                 }
 
-                // Active guard: block Windows Aero Snap & any restore glitch from expanding PiP!
+                // Active guard: allow normal PiP resizing (240x135..720x405) while blocking Aero Snap maximize!
                 if st.pip_mode {
-                    let (phys_x, phys_y, phys_w, phys_h) = compute_pip_physical_rect(&window);
+                    let sf = window.scale_factor();
+                    let logical = new_size.to_logical::<f64>(sf);
                     #[cfg(windows)]
                     let zoomed = win32_native::is_maximized(main_hwnd);
                     #[cfg(not(windows))]
                     let zoomed = window.is_maximized();
-                    let wrong_size = new_size.width.abs_diff(phys_w) > 6
-                        || new_size.height.abs_diff(phys_h) > 6;
-                    if zoomed || wrong_size {
-                        let (keep_x, keep_y) = if zoomed {
-                            (phys_x, phys_y)
-                        } else {
-                            window
-                                .outer_position()
-                                .map(|p| (p.x, p.y))
-                                .unwrap_or((phys_x, phys_y))
-                        };
+                    let too_big = logical.width > PIP_MAX_WIDTH + 20.0
+                        || logical.height > PIP_MAX_HEIGHT + 20.0;
+                    if zoomed || too_big {
+                        let (phys_x, phys_y, phys_w, phys_h) = compute_pip_physical_rect(&window);
                         window.set_maximized(false);
                         window.set_inner_size(LogicalSize::new(PIP_WIDTH, PIP_HEIGHT));
                         #[cfg(windows)]
                         win32_native::force_pip_rect(
                             main_hwnd,
-                            keep_x,
-                            keep_y,
+                            phys_x,
+                            phys_y,
                             phys_w as i32,
                             phys_h as i32,
                         );
@@ -817,7 +816,7 @@ fn main() {
                             let _ = window.drag_window();
                         }
                         "drag_resize" => {
-                            if !st.pip_mode && !st.is_fullscreen {
+                            if !st.is_fullscreen {
                                 if let Some(dir) = msg.dir.as_deref().and_then(parse_resize_dir) {
                                     let _ = window.drag_resize_window(dir);
                                 }

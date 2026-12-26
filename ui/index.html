@@ -124,7 +124,9 @@
   .resize-ne { top: 0; right: 0; width: 10px; height: 10px; cursor: ne-resize; }
   .resize-sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: sw-resize; }
   .resize-se { bottom: 0; right: 0; width: 10px; height: 10px; cursor: se-resize; }
-  body.pip-mode .resize-edge, body.fullscreen-mode .resize-edge { display: none; }
+  body.fullscreen-mode .resize-edge { display: none; }
+  /* Keep resize edges active in PiP so users can freely resize the corner mini-player */
+  body.pip-mode .resize-edge { z-index: 95; }
 
   /* Video Stage */
   #stage {
@@ -479,11 +481,74 @@
   body.pip-mode #top-bar {
     height: 36px;
     padding: 6px 8px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.48) 0%, rgba(0, 0, 0, 0) 100%);
   }
-  body.pip-mode .glass-orb.lg { width: 30px; height: 30px; }
-  body.pip-mode .glass-orb.sm { width: 26px; height: 26px; }
+  body.pip-mode #track-title { display: none; }
   body.pip-mode .glass-pill { height: 24px; padding: 0 10px; font-size: 11px; }
   body.pip-mode .win-btn { width: 24px; height: 24px; }
+
+  /* Centered PiP Transport Controls (-10s · Play/Pause · +10s) */
+  #pip-center-controls {
+    display: none;
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 35;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    transition: opacity 200ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  body.pip-mode #pip-center-controls {
+    display: flex;
+  }
+  body.pip-mode.controls-hidden #pip-center-controls {
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, -50%) scale(0.92);
+  }
+  #pip-center-controls .pip-orb {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    border: none;
+    outline: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    background: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(20, 32, 46, 0.42) 100%
+    );
+    backdrop-filter: blur(26px) saturate(185%);
+    -webkit-backdrop-filter: blur(26px) saturate(185%);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.46),
+      inset 0 -1px 2px rgba(0, 0, 0, 0.28),
+      0 8px 24px rgba(0, 0, 0, 0.42);
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background 160ms ease;
+  }
+  #pip-center-controls .pip-orb:hover {
+    transform: scale(1.09);
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.34), rgba(30, 44, 62, 0.48));
+  }
+  #pip-center-controls .pip-orb:active { transform: scale(0.94); }
+  #pip-center-controls .pip-orb.play-main {
+    width: 50px;
+    height: 50px;
+    background: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.32) 0%,
+      rgba(28, 42, 60, 0.44) 100%
+    );
+  }
+
+  /* Hide bulky bottom dock in PiP so only the clean center controls appear */
+  body.pip-mode #bottom-dock-wrap { display: none !important; }
 
   .drag-strip {
     flex: 1;
@@ -979,6 +1044,28 @@
   <!-- Center Micro-Interaction Pulse -->
   <div id="center-pulse"></div>
 
+  <!-- Centered PiP Transport Controls (-10s · Play/Pause · +10s) -->
+  <div id="pip-center-controls">
+    <button class="pip-orb" id="btn-pip-back10" title="Back 10s">
+      <svg viewBox="0 0 24 24" style="width:21px;height:21px">
+        <path d="M11 4.5A7.5 7.5 0 1 0 18.8 11" stroke-width="1.75"/>
+        <path d="M8.5 4.8L11.8 2.6v4.4z" fill="currentColor" stroke="none"/>
+        <text x="12" y="15.2" text-anchor="middle" font-size="7.8" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui,sans-serif">10</text>
+      </svg>
+    </button>
+    <button class="pip-orb play-main" id="btn-pip-play" title="Play / Pause">
+      <svg id="pip-icon-play" class="fill-only" style="width:22px;height:22px;margin-left:2px" viewBox="0 0 24 24"><path d="M7 4.8a1.2 1.2 0 0 1 1.82-1.03l11.2 7.2a1.2 1.2 0 0 1 0 2.06l-11.2 7.2A1.2 1.2 0 0 1 7 19.2z"/></svg>
+      <svg id="pip-icon-pause" class="fill-only" style="width:22px;height:22px;display:none" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.4"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.4"/></svg>
+    </button>
+    <button class="pip-orb" id="btn-pip-fwd10" title="Forward 10s">
+      <svg viewBox="0 0 24 24" style="width:21px;height:21px">
+        <path d="M13 4.5A7.5 7.5 0 1 1 5.2 11" stroke-width="1.75"/>
+        <path d="M15.5 4.8L12.2 2.6v4.4z" fill="currentColor" stroke="none"/>
+        <text x="12" y="15.2" text-anchor="middle" font-size="7.8" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui,sans-serif">10</text>
+      </svg>
+    </button>
+  </div>
+
   <!-- Floating Liquid Glass Bottom Controls -->
   <div id="bottom-dock-wrap">
     <div id="bottom-dock">
@@ -1279,10 +1366,11 @@
     clearTimeout(state.hideTimer);
     const playing = state.activeMedia && !state.activeMedia.paused;
     const popOpen = scalePopover.classList.contains('open') || queuePopover.classList.contains('open');
-    if (document.body.classList.contains('has-video') && playing && !state.isScrubbing && !popOpen && !state.pipMode) {
+    if (document.body.classList.contains('has-video') && playing && !state.isScrubbing && !popOpen) {
+      const delay = state.pipMode ? 1400 : 2200;
       state.hideTimer = setTimeout(() => {
         document.body.classList.add('controls-hidden');
-      }, 2200);
+      }, delay);
     }
   }
 
@@ -1307,6 +1395,12 @@
     document.body.classList.toggle('is-paused', paused);
     iconPlay.style.display = paused ? 'block' : 'none';
     iconPause.style.display = paused ? 'none' : 'block';
+    const pipPlayIco = document.getElementById('pip-icon-play');
+    const pipPauseIco = document.getElementById('pip-icon-pause');
+    if (pipPlayIco && pipPauseIco) {
+      pipPlayIco.style.display = paused ? 'block' : 'none';
+      pipPauseIco.style.display = paused ? 'none' : 'block';
+    }
     sendIpc('set_playing_state', { is_video_playing: isVideoPlaying });
     revealControls();
   }
@@ -1524,6 +1618,19 @@
 
   document.getElementById('btn-play').onclick = togglePlayPause;
   document.getElementById('center-play-orb').onclick = togglePlayPause;
+  document.getElementById('btn-pip-play').onclick = (e) => { e.stopPropagation(); togglePlayPause(); };
+  document.getElementById('btn-pip-back10').onclick = (e) => {
+    e.stopPropagation();
+    seekTo(currentPos() - 10);
+    showToast('-10s');
+    revealControls();
+  };
+  document.getElementById('btn-pip-fwd10').onclick = (e) => {
+    e.stopPropagation();
+    seekTo(currentPos() + 10);
+    showToast('+10s');
+    revealControls();
+  };
   document.getElementById('btn-prev').onclick = () => {
     if (state.playlist.length > 1) playIndex((state.currentIndex - 1 + state.playlist.length) % state.playlist.length);
   };
@@ -1633,9 +1740,14 @@
     });
   });
 
-  // Mouse activity auto-shows controls
+  // Mouse activity auto-shows controls; leaving PiP immediately hides controls for clean video
   window.addEventListener('mousemove', revealControls);
   window.addEventListener('mousedown', revealControls);
+  document.addEventListener('mouseleave', () => {
+    if (state.pipMode && state.activeMedia && !state.activeMedia.paused) {
+      document.body.classList.add('controls-hidden');
+    }
+  });
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {

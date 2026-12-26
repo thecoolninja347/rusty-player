@@ -2,6 +2,12 @@
 
 All notable changes to **Rusty Player** are documented in this file.
 
+## [v1.1.2] — 2026-12-26
+
+### Improved — Picture-in-Picture (PiP) Experience
+- **Resizable Corner PiP**: PiP now opens at a compact `320×180` rectangle and can be freely resized from any edge or corner (`240×135` up to `720×405`) while still preventing Windows Aero Snap from maximizing it — and resets back to `320×180` every time you exit and re-enter PiP.
+- **Minimal Centered PiP Controls**: Replaced the bottom dock in PiP mode with a clean, auto-hiding centered Liquid Glass transport cluster (`-10s`, `Play / Pause`, `+10s`) that fades out completely when your cursor leaves the PiP window.
+
 ## [v1.1.1] — 2026-12-26
 
 ### Fixed
