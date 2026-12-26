@@ -42,12 +42,35 @@ const PIP_MAX_HEIGHT: f64 = 560.0;
 mod win32_native {
     use std::ffi::c_void;
     use std::ptr;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 
     type HWND = *mut c_void;
     type BOOL = i32;
     type HRESULT = i32;
+    type WPARAM = usize;
+    type LPARAM = isize;
+    type LRESULT = isize;
+
+    #[repr(C)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
 
     const GWL_STYLE: i32 = -16;
+    const GWLP_WNDPROC: i32 = -4;
+    const WM_SIZING: u32 = 0x0214;
+    const WMSZ_LEFT: usize = 1;
+    const WMSZ_RIGHT: usize = 2;
+    const WMSZ_TOP: usize = 3;
+    const WMSZ_TOPLEFT: usize = 4;
+    const WMSZ_TOPRIGHT: usize = 5;
+    const WMSZ_BOTTOM: usize = 6;
+    const WMSZ_BOTTOMLEFT: usize = 7;
+    const WMSZ_BOTTOMRIGHT: usize = 8;
+
     const WS_MAXIMIZEBOX: isize = 0x0001_0000;
     const WS_THICKFRAME: isize = 0x0004_0000;
     const SW_RESTORE: i32 = 9;
@@ -67,6 +90,13 @@ mod win32_native {
     const HWND_TOPMOST: HWND = -1isize as HWND;
     const HWND_NOTOPMOST: HWND = -2isize as HWND;
 
+    static OLD_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static PIP_RATIO_LOCKED: AtomicBool = AtomicBool::new(false);
+    static PIP_ASPECT_BITS: AtomicU64 = AtomicU64::new(0);
+    static PIP_MIN_PX: AtomicU64 = AtomicU64::new(140);
+    static PIP_MAX_W_PX: AtomicU64 = AtomicU64::new(720);
+    static PIP_MAX_H_PX: AtomicU64 = AtomicU64::new(560);
+
     #[link(name = "user32")]
     unsafe extern "system" {
         fn IsIconic(hwnd: HWND) -> BOOL;
@@ -76,6 +106,13 @@ mod win32_native {
         fn SetForegroundWindow(hwnd: HWND) -> BOOL;
         fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
         fn SetWindowLongPtrW(hwnd: HWND, index: i32, new_long: isize) -> isize;
+        fn CallWindowProcW(
+            prev: isize,
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT;
         fn SetWindowPos(
             hwnd: HWND,
             insert_after: HWND,
@@ -85,6 +122,111 @@ mod win32_native {
             cy: i32,
             flags: u32,
         ) -> BOOL;
+    }
+
+    unsafe extern "system" fn pip_aspect_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_SIZING && PIP_RATIO_LOCKED.load(Ordering::Relaxed) && lparam != 0 {
+            let r = unsafe { &mut *(lparam as *mut RECT) };
+            let aspect = f64::from_bits(PIP_ASPECT_BITS.load(Ordering::Relaxed)).clamp(0.4, 3.0);
+            let min_dim = PIP_MIN_PX.load(Ordering::Relaxed) as f64;
+            let max_w = PIP_MAX_W_PX.load(Ordering::Relaxed) as f64;
+            let max_h = PIP_MAX_H_PX.load(Ordering::Relaxed) as f64;
+
+            let min_w = min_dim.max(min_dim * aspect);
+            let lim_w = max_w.min(max_h * aspect);
+            let min_h = min_dim.max(min_dim / aspect);
+            let lim_h = max_h.min(max_w / aspect);
+
+            let cur_w = (r.right - r.left).max(1) as f64;
+            let cur_h = (r.bottom - r.top).max(1) as f64;
+
+            let (new_w, new_h) = match wparam {
+                WMSZ_TOP | WMSZ_BOTTOM => {
+                    let h = cur_h.clamp(min_h, lim_h.max(min_h));
+                    ((h * aspect).round() as i32, h.round() as i32)
+                }
+                _ => {
+                    let w = cur_w.clamp(min_w, lim_w.max(min_w));
+                    (w.round() as i32, (w / aspect).round() as i32)
+                }
+            };
+
+            match wparam {
+                WMSZ_LEFT => {
+                    r.left = r.right - new_w;
+                    r.bottom = r.top + new_h;
+                }
+                WMSZ_RIGHT => {
+                    r.right = r.left + new_w;
+                    r.bottom = r.top + new_h;
+                }
+                WMSZ_TOP => {
+                    r.top = r.bottom - new_h;
+                    r.right = r.left + new_w;
+                }
+                WMSZ_BOTTOM => {
+                    r.bottom = r.top + new_h;
+                    r.right = r.left + new_w;
+                }
+                WMSZ_TOPLEFT => {
+                    r.left = r.right - new_w;
+                    r.top = r.bottom - new_h;
+                }
+                WMSZ_TOPRIGHT => {
+                    r.right = r.left + new_w;
+                    r.top = r.bottom - new_h;
+                }
+                WMSZ_BOTTOMLEFT => {
+                    r.left = r.right - new_w;
+                    r.bottom = r.top + new_h;
+                }
+                WMSZ_BOTTOMRIGHT => {
+                    r.right = r.left + new_w;
+                    r.bottom = r.top + new_h;
+                }
+                _ => {}
+            }
+            return 1;
+        }
+        let prev = OLD_WNDPROC.load(Ordering::Relaxed);
+        if prev != 0 {
+            unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) }
+        } else {
+            0
+        }
+    }
+
+    pub fn install_pip_aspect_hook(hwnd_raw: isize) {
+        if OLD_WNDPROC.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        PIP_ASPECT_BITS.store((16.0_f64 / 9.0_f64).to_bits(), Ordering::Relaxed);
+        unsafe {
+            let prev = SetWindowLongPtrW(
+                hwnd_raw as HWND,
+                GWLP_WNDPROC,
+                pip_aspect_wndproc as *const () as isize,
+            );
+            OLD_WNDPROC.store(prev, Ordering::SeqCst);
+        }
+    }
+
+    pub fn set_pip_aspect_lock(locked: bool, aspect: f64, sf: f64) {
+        let a = if aspect.is_finite() && aspect > 0.1 {
+            aspect.clamp(0.4, 3.0)
+        } else {
+            16.0 / 9.0
+        };
+        PIP_ASPECT_BITS.store(a.to_bits(), Ordering::Relaxed);
+        PIP_MIN_PX.store((140.0 * sf).round().max(100.0) as u64, Ordering::Relaxed);
+        PIP_MAX_W_PX.store((720.0 * sf).round().max(320.0) as u64, Ordering::Relaxed);
+        PIP_MAX_H_PX.store((560.0 * sf).round().max(240.0) as u64, Ordering::Relaxed);
+        PIP_RATIO_LOCKED.store(locked, Ordering::SeqCst);
     }
 
     #[link(name = "dwmapi")]
@@ -453,13 +595,16 @@ fn enter_pip(
     window.set_outer_position(PhysicalPosition::new(phys_x, phys_y));
 
     #[cfg(windows)]
-    win32_native::force_pip_rect(
-        window.hwnd() as isize,
-        phys_x,
-        phys_y,
-        phys_w as i32,
-        phys_h as i32,
-    );
+    {
+        win32_native::set_pip_aspect_lock(true, st.video_aspect, window.scale_factor());
+        win32_native::force_pip_rect(
+            window.hwnd() as isize,
+            phys_x,
+            phys_y,
+            phys_w as i32,
+            phys_h as i32,
+        );
+    }
 
     sync_webview_bounds(webview, phys_w, phys_h);
     window.set_focus();
@@ -494,6 +639,7 @@ fn exit_pip(window: &Window, webview: &wry::WebView, st: &mut WindowState, pip_f
     #[cfg(windows)]
     {
         let h = window.hwnd() as isize;
+        win32_native::set_pip_aspect_lock(false, st.video_aspect, window.scale_factor());
         win32_native::clear_topmost(h);
         win32_native::set_snap_maximize_allowed(h, true);
     }
@@ -583,6 +729,7 @@ fn main() {
     let main_hwnd = {
         let h = window.hwnd() as isize;
         win32_native::apply_borderless_rounded_window(h);
+        win32_native::install_pip_aspect_hook(h);
         h
     };
 
@@ -724,26 +871,34 @@ fn main() {
                         );
                         sync_webview_bounds(&webview, phys_w, phys_h);
                     } else {
-                        // Lock PiP resize to the exact video aspect ratio (zero black bars!)
-                        let a = st.video_aspect.clamp(0.4, 3.0);
-                        let dw = new_size.width.abs_diff(st.last_pip_size.width);
-                        let dh = new_size.height.abs_diff(st.last_pip_size.height);
-                        let (target_w, target_h) = if dw >= dh {
-                            let w = new_size.width as f64;
-                            let h = (w / a).round().clamp(PIP_MIN_DIM * sf, PIP_MAX_HEIGHT * sf);
-                            ((h * a).round() as u32, h as u32)
-                        } else {
-                            let h = new_size.height as f64;
-                            let w = (h * a).round().clamp(PIP_MIN_DIM * sf, PIP_MAX_WIDTH * sf);
-                            (w as u32, (w / a).round() as u32)
-                        };
-                        if target_w.abs_diff(new_size.width) > 4 || target_h.abs_diff(new_size.height) > 4 {
-                            st.last_pip_size = PhysicalSize::new(target_w, target_h);
-                            window.set_inner_size(PhysicalSize::new(target_w, target_h));
-                            sync_webview_bounds(&webview, target_w, target_h);
-                        } else {
+                        // On Windows, WM_SIZING locks the aspect ratio natively at 60fps during drag!
+                        #[cfg(windows)]
+                        {
                             st.last_pip_size = new_size;
                             sync_webview_bounds(&webview, new_size.width, new_size.height);
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let a = st.video_aspect.clamp(0.4, 3.0);
+                            let dw = new_size.width.abs_diff(st.last_pip_size.width);
+                            let dh = new_size.height.abs_diff(st.last_pip_size.height);
+                            let (target_w, target_h) = if dw >= dh {
+                                let w = new_size.width as f64;
+                                let h = (w / a).round().clamp(PIP_MIN_DIM * sf, PIP_MAX_HEIGHT * sf);
+                                ((h * a).round() as u32, h as u32)
+                            } else {
+                                let h = new_size.height as f64;
+                                let w = (h * a).round().clamp(PIP_MIN_DIM * sf, PIP_MAX_WIDTH * sf);
+                                (w as u32, (w / a).round() as u32)
+                            };
+                            if target_w.abs_diff(new_size.width) > 4 || target_h.abs_diff(new_size.height) > 4 {
+                                st.last_pip_size = PhysicalSize::new(target_w, target_h);
+                                window.set_inner_size(PhysicalSize::new(target_w, target_h));
+                                sync_webview_bounds(&webview, target_w, target_h);
+                            } else {
+                                st.last_pip_size = new_size;
+                                sync_webview_bounds(&webview, new_size.width, new_size.height);
+                            }
                         }
                     }
                 } else {
@@ -867,6 +1022,12 @@ fn main() {
                             if let Some(a) = msg.aspect {
                                 if a.is_finite() && a > 0.1 {
                                     st.video_aspect = a.clamp(0.4, 3.0);
+                                    #[cfg(windows)]
+                                    win32_native::set_pip_aspect_lock(
+                                        st.pip_mode,
+                                        st.video_aspect,
+                                        window.scale_factor(),
+                                    );
                                     if st.pip_mode {
                                         let (phys_x, phys_y, phys_w, phys_h) =
                                             compute_pip_physical_rect(&window, st.video_aspect);

@@ -2,6 +2,11 @@
 
 All notable changes to **Rusty Player** are documented in this file.
 
+## [v1.1.4] — 2026-12-26
+
+### Fixed
+- **Native Win32 `WM_SIZING` Aspect-Ratio Lock for PiP**: Intercepts Windows `WM_SIZING` directly in the window procedure during PiP resize so dragging any edge or corner keeps the PiP window rigidly locked to the video's exact aspect ratio with zero jitter or stretching.
+
 ## [v1.1.3] — 2026-12-26
 
 ### Improved
