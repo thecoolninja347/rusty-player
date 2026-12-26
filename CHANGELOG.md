@@ -2,6 +2,11 @@
 
 All notable changes to **Rusty Player** are documented in this file.
 
+## [v1.1.3] — 2026-12-26
+
+### Improved
+- **Aspect-Ratio Matched PiP Window**: PiP now automatically sizes itself to match the playing video's exact aspect ratio (e.g., `16:9`, `21:9`, `4:3`, or vertical `9:16`) and stays aspect-locked while you resize it from any edge or corner — eliminating black bars inside PiP.
+
 ## [v1.1.2] — 2026-12-26
 
 ### Improved — Picture-in-Picture (PiP) Experience

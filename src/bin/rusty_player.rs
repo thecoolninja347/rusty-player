@@ -34,10 +34,9 @@ const NORMAL_DEFAULT_W: f64 = 1080.0;
 const NORMAL_DEFAULT_H: f64 = 660.0;
 const PIP_WIDTH: f64 = 320.0;
 const PIP_HEIGHT: f64 = 180.0;
-const PIP_MIN_WIDTH: f64 = 240.0;
-const PIP_MIN_HEIGHT: f64 = 135.0;
+const PIP_MIN_DIM: f64 = 140.0;
 const PIP_MAX_WIDTH: f64 = 720.0;
-const PIP_MAX_HEIGHT: f64 = 405.0;
+const PIP_MAX_HEIGHT: f64 = 560.0;
 
 #[cfg(windows)]
 mod win32_native {
@@ -249,6 +248,8 @@ struct IpcMessage {
     dir: Option<String>,
     #[serde(default)]
     is_video_playing: Option<bool>,
+    #[serde(default)]
+    aspect: Option<f64>,
 }
 
 enum UserEvent {
@@ -267,6 +268,8 @@ struct WindowState {
     was_maximized_before_pip: bool,
     is_windows_installed: bool,
     is_video_playing: bool,
+    video_aspect: f64,
+    last_pip_size: PhysicalSize<u32>,
     last_normal_size: PhysicalSize<u32>,
     last_normal_pos: Option<PhysicalPosition<i32>>,
     pip_cooldown: Option<Instant>,
@@ -357,7 +360,26 @@ fn eval_toast(webview: &wry::WebView, msg: &str) {
     }
 }
 
-fn compute_pip_physical_rect(window: &Window) -> (i32, i32, u32, u32) {
+/// Computes the compact default PiP logical `(width, height)` matching the video's aspect ratio
+/// (landscape -> 320px wide; portrait/vertical -> 340px tall) so there are zero black bars in PiP.
+fn pip_logical_size_for_aspect(aspect: f64) -> (f64, f64) {
+    let a = if aspect.is_finite() && aspect > 0.0 {
+        aspect.clamp(0.4, 3.0)
+    } else {
+        16.0 / 9.0
+    };
+    if a >= 1.0 {
+        let w = PIP_WIDTH;
+        let h = (w / a).clamp(PIP_MIN_DIM, 320.0);
+        (w.round(), h.round())
+    } else {
+        let h = 340.0;
+        let w = (h * a).clamp(180.0, 320.0);
+        (w.round(), h.round())
+    }
+}
+
+fn compute_pip_physical_rect(window: &Window, aspect: f64) -> (i32, i32, u32, u32) {
     let mon = window
         .current_monitor()
         .or_else(|| window.primary_monitor());
@@ -365,8 +387,9 @@ fn compute_pip_physical_rect(window: &Window) -> (i32, i32, u32, u32) {
         .as_ref()
         .map(|m| m.scale_factor())
         .unwrap_or_else(|| window.scale_factor());
-    let phys_w = (PIP_WIDTH * sf).round() as u32;
-    let phys_h = (PIP_HEIGHT * sf).round() as u32;
+    let (log_w, log_h) = pip_logical_size_for_aspect(aspect);
+    let phys_w = (log_w * sf).round() as u32;
+    let phys_h = (log_h * sf).round() as u32;
 
     if let Some(m) = mon {
         let mpos = m.position();
@@ -410,8 +433,7 @@ fn enter_pip(
     st.pip_cooldown = Some(Instant::now());
     pip_flag.store(true, Ordering::SeqCst);
 
-    // Always reset PiP to the exact compact small rectangle (320x180 logical),
-    // while allowing smooth user resizing between 240x135 and 720x405 (and blocking maximize!).
+    // Reset PiP to a compact rectangle matching the current video's exact aspect ratio
     window.set_fullscreen(None);
     window.set_minimized(false);
     window.set_maximized(false);
@@ -419,13 +441,15 @@ fn enter_pip(
     window.set_maximizable(false);
     window.set_resizable(true);
 
-    let pip_logical = LogicalSize::new(PIP_WIDTH, PIP_HEIGHT);
-    window.set_min_inner_size(Some(LogicalSize::new(PIP_MIN_WIDTH, PIP_MIN_HEIGHT)));
+    let (log_w, log_h) = pip_logical_size_for_aspect(st.video_aspect);
+    let pip_logical = LogicalSize::new(log_w, log_h);
+    window.set_min_inner_size(Some(LogicalSize::new(PIP_MIN_DIM, PIP_MIN_DIM)));
     window.set_max_inner_size(Some(LogicalSize::new(PIP_MAX_WIDTH, PIP_MAX_HEIGHT)));
     window.set_inner_size(pip_logical);
     window.set_always_on_top(true);
 
-    let (phys_x, phys_y, phys_w, phys_h) = compute_pip_physical_rect(window);
+    let (phys_x, phys_y, phys_w, phys_h) = compute_pip_physical_rect(window, st.video_aspect);
+    st.last_pip_size = PhysicalSize::new(phys_w, phys_h);
     window.set_outer_position(PhysicalPosition::new(phys_x, phys_y));
 
     #[cfg(windows)]
@@ -634,6 +658,8 @@ fn main() {
         was_maximized_before_pip: false,
         is_windows_installed: is_installed_in_windows(),
         is_video_playing: false,
+        video_aspect: 16.0 / 9.0,
+        last_pip_size: PhysicalSize::new(PIP_WIDTH as u32, PIP_HEIGHT as u32),
         last_normal_size: window.inner_size(),
         last_normal_pos: window.outer_position().ok(),
         pip_cooldown: None,
@@ -671,7 +697,7 @@ fn main() {
                     return;
                 }
 
-                // Active guard: allow normal PiP resizing (240x135..720x405) while blocking Aero Snap maximize!
+                // Active guard: keep PiP aspect-locked to the video ratio while resizing & block maximize!
                 if st.pip_mode {
                     let sf = window.scale_factor();
                     let logical = new_size.to_logical::<f64>(sf);
@@ -682,9 +708,12 @@ fn main() {
                     let too_big = logical.width > PIP_MAX_WIDTH + 20.0
                         || logical.height > PIP_MAX_HEIGHT + 20.0;
                     if zoomed || too_big {
-                        let (phys_x, phys_y, phys_w, phys_h) = compute_pip_physical_rect(&window);
+                        let (phys_x, phys_y, phys_w, phys_h) =
+                            compute_pip_physical_rect(&window, st.video_aspect);
+                        st.last_pip_size = PhysicalSize::new(phys_w, phys_h);
                         window.set_maximized(false);
-                        window.set_inner_size(LogicalSize::new(PIP_WIDTH, PIP_HEIGHT));
+                        let (lw, lh) = pip_logical_size_for_aspect(st.video_aspect);
+                        window.set_inner_size(LogicalSize::new(lw, lh));
                         #[cfg(windows)]
                         win32_native::force_pip_rect(
                             main_hwnd,
@@ -695,7 +724,27 @@ fn main() {
                         );
                         sync_webview_bounds(&webview, phys_w, phys_h);
                     } else {
-                        sync_webview_bounds(&webview, new_size.width, new_size.height);
+                        // Lock PiP resize to the exact video aspect ratio (zero black bars!)
+                        let a = st.video_aspect.clamp(0.4, 3.0);
+                        let dw = new_size.width.abs_diff(st.last_pip_size.width);
+                        let dh = new_size.height.abs_diff(st.last_pip_size.height);
+                        let (target_w, target_h) = if dw >= dh {
+                            let w = new_size.width as f64;
+                            let h = (w / a).round().clamp(PIP_MIN_DIM * sf, PIP_MAX_HEIGHT * sf);
+                            ((h * a).round() as u32, h as u32)
+                        } else {
+                            let h = new_size.height as f64;
+                            let w = (h * a).round().clamp(PIP_MIN_DIM * sf, PIP_MAX_WIDTH * sf);
+                            (w as u32, (w / a).round() as u32)
+                        };
+                        if target_w.abs_diff(new_size.width) > 4 || target_h.abs_diff(new_size.height) > 4 {
+                            st.last_pip_size = PhysicalSize::new(target_w, target_h);
+                            window.set_inner_size(PhysicalSize::new(target_w, target_h));
+                            sync_webview_bounds(&webview, target_w, target_h);
+                        } else {
+                            st.last_pip_size = new_size;
+                            sync_webview_bounds(&webview, new_size.width, new_size.height);
+                        }
                     }
                 } else {
                     // Always keep WebView2 bounds locked to the exact HWND client dimensions
@@ -714,7 +763,9 @@ fn main() {
                 }
                 UserEvent::SettlePipRect => {
                     if st.pip_mode {
-                        let (phys_x, phys_y, phys_w, phys_h) = compute_pip_physical_rect(&window);
+                        let (phys_x, phys_y, phys_w, phys_h) =
+                            compute_pip_physical_rect(&window, st.video_aspect);
+                        st.last_pip_size = PhysicalSize::new(phys_w, phys_h);
                         #[cfg(windows)]
                         win32_native::force_pip_rect(
                             main_hwnd,
@@ -811,6 +862,27 @@ fn main() {
                             let playing = msg.is_video_playing.unwrap_or(false);
                             st.is_video_playing = playing;
                             video_playing_flag.store(playing, Ordering::Relaxed);
+                        }
+                        "set_video_aspect" => {
+                            if let Some(a) = msg.aspect {
+                                if a.is_finite() && a > 0.1 {
+                                    st.video_aspect = a.clamp(0.4, 3.0);
+                                    if st.pip_mode {
+                                        let (phys_x, phys_y, phys_w, phys_h) =
+                                            compute_pip_physical_rect(&window, st.video_aspect);
+                                        st.last_pip_size = PhysicalSize::new(phys_w, phys_h);
+                                        #[cfg(windows)]
+                                        win32_native::force_pip_rect(
+                                            main_hwnd,
+                                            phys_x,
+                                            phys_y,
+                                            phys_w as i32,
+                                            phys_h as i32,
+                                        );
+                                        sync_webview_bounds(&webview, phys_w, phys_h);
+                                    }
+                                }
+                            }
                         }
                         "drag_window" => {
                             let _ = window.drag_window();

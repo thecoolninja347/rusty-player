@@ -1498,6 +1498,11 @@
     el.addEventListener('loadedmetadata', () => {
       if (el === state.activeMedia) {
         updateTimelineUI(currentPos(), currentDur());
+        if (el === videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+          sendIpc('set_video_aspect', { aspect: videoEl.videoWidth / videoEl.videoHeight });
+        } else {
+          sendIpc('set_video_aspect', { aspect: 16 / 9 });
+        }
       }
     });
     el.addEventListener('ended', () => {
